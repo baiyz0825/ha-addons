@@ -1,0 +1,19 @@
+name: "MiAir Next"
+version: "0.11.2"
+slug: "miair_next"
+description: "让小米小爱音箱支持 DLNA、AirPlay 与 Spotify Connect（基于 deerwan/miair-next 官方镜像）"
+url: "https://github.com/deerwan/miair-next"
+arch:
+  - amd64
+  - aarch64
+image: "mrdeer1997/miair-next"
+init: false
+startup: application
+boot: auto
+host_network: true
+webui: "http://[HOST]:[PORT:8300]"
+panel_icon: "mdi:cast-audio"
+environment:
+  MIAIR_DATA: "/data"
+  MIAIR_WEB_HOST: "0.0.0.0"
+  MIAIR_WEB_PORT: "8300"

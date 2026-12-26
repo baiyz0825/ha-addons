@@ -66,6 +66,20 @@ if "def _stream_incomplete_buffer" not in source:
             headers["Content-Length"] = str(total_size)
 
         response = web.StreamResponse(status=status, headers=headers)
+        if total_size <= 0:
+            # 小爱 DLNA 播放器对 Transfer-Encoding: chunked 兼容性差。
+            # MA 的 UGP 流本身就是无 Content-Length、靠连接关闭结束的，
+            # 这里保持同样的 close-delimited 语义，避免代理改写 chunked。
+            response.force_close()
+            response._length_check = False
+            response.headers["Connection"] = "close"
+            response.headers["Cache-Control"] = "no-cache"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["transferMode.dlna.org"] = "Streaming"
+        log.info(
+            f"流式代理开始: HTTP/{request.version.major}.{request.version.minor}, "
+            f"range={request.headers.get('Range')}, total={total_size or '?'}"
+        )
         expected = (
             range_end - range_start + 1 if range_end is not None else None
         )
@@ -101,6 +115,7 @@ if "def _stream_incomplete_buffer" not in source:
                 raise ConnectionError(
                     f"流式响应提前结束 ({bytes_sent}/{expected} bytes)"
                 )
+            log.info(f"流式代理完成: {bytes_sent} bytes")
             await response.write_eof()
             return response
         except asyncio.CancelledError:

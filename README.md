@@ -1,6 +1,6 @@
 # Custom Home Assistant Add-ons
 
-个人维护的 Home Assistant 加载项仓库，用于将外部纯 Docker 镜像以标准 HA Add-on 形式纳入应用商店管理（仅声明配置，镜像直接拉取上游官方发布）。
+个人维护的 Home Assistant 加载项仓库，用于将外部纯 Docker 镜像以标准 HA Add-on 形式纳入应用商店管理（基于 `baiyz0825/miair-next` 修复版镜像）。
 
 ## 添加方式
 
@@ -10,7 +10,7 @@
 
 ## 当前包含的加载项
 
-- [`miair-next`](./miair-next)：让小米小爱音箱支持 DLNA、AirPlay 与 Spotify Connect（镜像：`mrdeer1997/miair-next`）
+- [`miair-next`](./miair-next)：让小米小爱音箱支持 DLNA、AirPlay 与 Spotify Connect（镜像：`ghcr.io/baiyz0825/miair-next:latest`）
 
 ## 后续新增其他镜像
 

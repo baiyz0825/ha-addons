@@ -1,6 +1,6 @@
 # MiAir Next
 
-将小米小爱音箱暴露为局域网 **DLNA / AirPlay / Spotify Connect** 播放器的 Home Assistant 加载项封装，直接运行上游镜像 `mrdeer1997/miair-next`。
+将小米小爱音箱暴露为局域网 **DLNA / AirPlay / Spotify Connect** 播放器的 Home Assistant 加载项封装，直接运行 `baiyz0825` fork 的修复版镜像 `ghcr.io/baiyz0825/miair-next:latest`。
 
 ## 使用说明
 
@@ -11,4 +11,4 @@
 
 ## 升级方式
 
-修改 `miair-next/config.yaml` 中的 `version` 为对应 Docker Hub 新版本号并推送到 GitHub 后，HA 商店刷新即可提示更新。
+更新 `baiyz0825/miair-next` 并等待 GitHub Actions 发布新镜像后，修改 `miair-next/config.yaml` 中的 `version` 并推送到 GitHub，HA 商店刷新即可提示更新。

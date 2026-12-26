@@ -1,8 +1,8 @@
 name: "MiAir Next"
-version: "0.11.2-p6"
+version: "0.11.2-p7"
 slug: "miair_next"
-description: "让小米小爱音箱支持 DLNA、AirPlay 与 Spotify Connect（基于 deerwan/miair-next 官方镜像）"
-url: "https://github.com/deerwan/miair-next"
+description: "让小米小爱音箱支持 DLNA、AirPlay 与 Spotify Connect（基于 baiyz0825/miair-next 修复版镜像）"
+url: "https://github.com/baiyz0825/miair-next"
 arch:
   - amd64
   - aarch64

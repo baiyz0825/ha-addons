@@ -33,4 +33,155 @@ if old_memory in source:
 elif new_memory not in source:
     raise SystemExit("buffer memory patch anchor not found")
 
+if "def _stream_incomplete_buffer" not in source:
+    old_handler = """    async def _handle_media_proxy(self, request: web.Request) -> web.StreamResponse:
+"""
+    new_handler = """    async def _stream_incomplete_buffer(
+        self,
+        request: web.Request,
+        buf: MediaBuffer,
+        content_type: str,
+    ) -> web.StreamResponse:
+        \"\"\"下载尚未完成时立即边缓冲边响应，避免音箱等首包超时暂停。\"\"\"
+        total_size = buf.total_size
+        range_header = request.headers.get("Range")
+        headers = {
+            "Content-Type": content_type,
+            "Accept-Ranges": "bytes" if total_size > 0 else "none",
+        }
+        status = 200
+        range_start = 0
+        range_end = total_size - 1 if total_size > 0 else None
+        if range_header and total_size > 0:
+            parsed = self._parse_range_header(range_header, total_size)
+            if parsed is None:
+                return web.Response(status=416, text="Range Not Satisfiable")
+            range_start, range_end = parsed
+            status = 206
+            headers["Content-Range"] = (
+                f"bytes {range_start}-{range_end}/{total_size}"
+            )
+            headers["Content-Length"] = str(range_end - range_start + 1)
+        elif total_size > 0:
+            headers["Content-Length"] = str(total_size)
+
+        response = web.StreamResponse(status=status, headers=headers)
+        expected = (
+            range_end - range_start + 1 if range_end is not None else None
+        )
+        bytes_sent = 0
+        pos = range_start
+        try:
+            await response.prepare(request)
+            while True:
+                contiguous = buf.contiguous_size
+                if pos < contiguous:
+                    chunk_end = min(contiguous, pos + 256 * 1024)
+                    if range_end is not None:
+                        chunk_end = min(chunk_end, range_end + 1)
+                    chunk = await asyncio.to_thread(
+                        buf.read_range, pos, chunk_end - pos
+                    )
+                    if not chunk:
+                        raise ConnectionError(
+                            f"缓冲文件读取提前结束 ({pos}/{contiguous})"
+                        )
+                    await response.write(chunk)
+                    bytes_sent += len(chunk)
+                    pos += len(chunk)
+                    continue
+                if buf.error:
+                    raise ConnectionError(f"音频缓冲下载失败: {buf.error}")
+                if buf.download_complete:
+                    break
+                if not await buf.wait_for_data(pos, timeout=30.0):
+                    raise ConnectionError(f"等待音频数据超时 ({pos} bytes)")
+
+            if expected is not None and bytes_sent < expected:
+                raise ConnectionError(
+                    f"流式响应提前结束 ({bytes_sent}/{expected} bytes)"
+                )
+            await response.write_eof()
+            return response
+        except asyncio.CancelledError:
+            raise
+        except (ConnectionError, aiohttp.ClientError) as e:
+            if expected is None or bytes_sent < expected:
+                log.warning(
+                    f"流式代理连接中断: {bytes_sent}/"
+                    f"{expected if expected is not None else '?'} bytes ({e})"
+                )
+            return response
+        except Exception as e:
+            if expected is None or bytes_sent < expected:
+                log.error(
+                    f"流式代理响应失败 ({bytes_sent}/"
+                    f"{expected if expected is not None else '?'} bytes): {e}"
+                )
+            return response
+
+    async def _handle_media_proxy(self, request: web.Request) -> web.StreamResponse:
+"""
+    if old_handler not in source:
+        raise SystemExit("media proxy handler patch anchor not found")
+    source = source.replace(old_handler, new_handler, 1)
+
+old_wait = """        # 等待下载完成
+        await buf.wait_for_completion(timeout=120)
+"""
+new_wait = """        # 未知长度的流式源可能在数十秒内持续生成；等完整下载再响应会让
+        # 小爱在约 10 秒无首包后自动暂停。头信息就绪后先开始增量转发。
+        if not needs_conversion and base_offset == 0 and not buf.download_complete:
+            await buf.wait_for_headers(timeout=15)
+            if buf.error:
+                log.error(f"音频缓冲未就绪: {buf.error}")
+                return web.Response(status=502, text="Buffer Error")
+            if not buf.download_complete:
+                return await self._stream_incomplete_buffer(
+                    request, buf, buf.content_type
+                )
+
+        # 等待下载完成
+        await buf.wait_for_completion(timeout=120)
+"""
+if new_wait not in source:
+    if old_wait not in source:
+        raise SystemExit("media proxy wait patch anchor not found")
+    source = source.replace(old_wait, new_wait, 1)
+
 path.write_text(source, encoding="utf-8")
+
+buffer_path = Path("/app/backend/app/engine/dlna/media_buffer.py")
+buffer_source = buffer_path.read_text(encoding="utf-8")
+
+if "async def wait_for_data" not in buffer_source:
+    old_completion = """    async def wait_for_completion(self, timeout: float = 120.0):
+"""
+    new_completion = """    async def wait_for_data(
+        self, offset: int, timeout: float = 30.0
+    ) -> bool:
+        \"\"\"等待从 offset 起出现新的连续数据，或下载结束/失败。\"\"\"
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while (
+            self.contiguous_size <= offset
+            and not self.download_complete
+            and not self.error
+        ):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(0.05, remaining))
+        return (
+            self.contiguous_size > offset
+            or self.download_complete
+            or bool(self.error)
+        )
+
+    async def wait_for_completion(self, timeout: float = 120.0):
+"""
+    if old_completion not in buffer_source:
+        raise SystemExit("media buffer wait patch anchor not found")
+    buffer_source = buffer_source.replace(old_completion, new_completion, 1)
+
+buffer_path.write_text(buffer_source, encoding="utf-8")

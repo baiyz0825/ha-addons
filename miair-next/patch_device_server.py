@@ -201,3 +201,40 @@ if "async def wait_for_data" not in buffer_source:
     buffer_source = buffer_source.replace(old_completion, new_completion, 1)
 
 buffer_path.write_text(buffer_source, encoding="utf-8")
+
+renderer_path = Path("/app/backend/app/engine/dlna/renderer.py")
+renderer_source = renderer_path.read_text(encoding="utf-8")
+
+if "# 保持代理屏蔽直到下一次 play() 主动解除" not in renderer_source:
+    old_stop = """        # 停止后解除暂停屏蔽（暂停时会加入屏蔽集合）
+        if self.resume_proxy_func:
+            self.resume_proxy_func(self.udn)
+"""
+    new_stop = """        # 保持代理屏蔽直到下一次 play() 主动解除。
+        # 部分小爱型号收到 MiNA stop 后仍会重新拉取同一 URL 从头播放；
+        # 立即解除屏蔽会让它马上重连并循环，导致停止失效。
+"""
+    if old_stop not in renderer_source:
+        raise SystemExit("renderer stop proxy-resume patch anchor not found")
+    renderer_source = renderer_source.replace(old_stop, new_stop, 1)
+
+if "# 自然播完后同样屏蔽代理，防止音箱重连循环" not in renderer_source:
+    old_natural_end = """            # 没有预设下一首 — 模拟"自然播完"信号
+            # 将位置设到曲末，让控制端判定为自然结束并自动推进播放列表
+            # 先停止当前播放，确保不会卡在最后三秒
+            if self.speaker:
+                await self.speaker.stop()
+"""
+    new_natural_end = """            # 没有预设下一首 — 模拟"自然播完"信号
+            # 将位置设到曲末，让控制端判定为自然结束并自动推进播放列表
+            # 自然播完后同样屏蔽代理，防止音箱重连循环
+            if self.abort_proxy_func:
+                self.abort_proxy_func(self.udn)
+            if self.speaker:
+                await self.speaker.stop()
+"""
+    if old_natural_end not in renderer_source:
+        raise SystemExit("renderer natural-end proxy-block patch anchor not found")
+    renderer_source = renderer_source.replace(old_natural_end, new_natural_end, 1)
+
+renderer_path.write_text(renderer_source, encoding="utf-8")

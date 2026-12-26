@@ -44,6 +44,9 @@ if "def _stream_incomplete_buffer" not in source:
         content_type: str,
     ) -> web.StreamResponse:
         \"\"\"下载尚未完成时立即边缓冲边响应，避免音箱等首包超时暂停。\"\"\"
+        token = request.match_info.get("token", "")
+        entry = self._proxy_tokens.get(token)
+        buffer_id, _entry_offset, udn = entry if entry else ("", 0, "")
         total_size = buf.total_size
         range_header = request.headers.get("Range")
         headers = {
@@ -118,6 +121,13 @@ if "def _stream_incomplete_buffer" not in source:
                 )
             log.info(f"流式代理完成: {bytes_sent} bytes")
             await response.write_eof()
+            if udn and buf.download_complete and not buf.error and bytes_sent > 0:
+                renderer = self.renderers.get(udn)
+                if renderer is not None and renderer._track_duration <= 0:
+                    self._stream_delivered[udn] = buffer_id
+                    log.info(
+                        f"[{renderer.friendly_name}] 未知时长直播流已完整送达，等待收尾"
+                    )
             return response
         except asyncio.CancelledError:
             raise
@@ -227,7 +237,8 @@ if "# 自然播完后同样屏蔽代理，防止音箱重连循环" not in rende
 """
     new_natural_end = """            # 没有预设下一首 — 模拟"自然播完"信号
             # 将位置设到曲末，让控制端判定为自然结束并自动推进播放列表
-            # 自然播完后同样屏蔽代理，防止音箱重连循环
+            # 自然播完后同样屏蔽代理，并进入用户停止态防止云端回写状态
+            self._user_stopped = True
             if self.abort_proxy_func:
                 self.abort_proxy_func(self.udn)
             if self.speaker:
@@ -238,3 +249,136 @@ if "# 自然播完后同样屏蔽代理，防止音箱重连循环" not in rende
     renderer_source = renderer_source.replace(old_natural_end, new_natural_end, 1)
 
 renderer_path.write_text(renderer_source, encoding="utf-8")
+
+# ---------------- p6: 停止态锁死 + 直播流播完收尾 ----------------
+
+source = path.read_text(encoding="utf-8")
+
+if "self._stream_delivered: dict[str, str] = {}" not in source:
+    old = "        self._paused_proxy_udns: set[str] = set()\n"
+    new = (
+        "        self._paused_proxy_udns: set[str] = set()\n"
+        "        # 未知时长直播流完整交付标记: udn -> buffer_id\n"
+        "        self._stream_delivered: dict[str, str] = {}\n"
+    )
+    if old not in source:
+        raise SystemExit("p6 stream_delivered init anchor not found")
+    source = source.replace(old, new, 1)
+
+old_abort = """    def abort_proxy_for_renderer(self, udn: str):
+        \"\"\"立即中止指定渲染器的所有活跃代理连接，并屏蔽后续重连请求\"\"\"
+        self._paused_proxy_udns.add(udn)
+"""
+new_abort = """    def abort_proxy_for_renderer(self, udn: str):
+        \"\"\"立即中止指定渲染器的所有活跃代理连接，并屏蔽后续重连请求\"\"\"
+        self._paused_proxy_udns.add(udn)
+        self._stream_delivered.pop(udn, None)
+"""
+if new_abort not in source:
+    if old_abort not in source:
+        raise SystemExit("p6 abort_proxy anchor not found")
+    source = source.replace(old_abort, new_abort, 1)
+
+old_resume = """    def resume_proxy_for_renderer(self, udn: str):
+        \"\"\"恢复渲染器的代理访问（播放/停止时调用）\"\"\"
+        self._paused_proxy_udns.discard(udn)
+"""
+new_resume = """    def resume_proxy_for_renderer(self, udn: str):
+        \"\"\"恢复渲染器的代理访问（播放/停止时调用）\"\"\"
+        self._paused_proxy_udns.discard(udn)
+        self._stream_delivered.pop(udn, None)
+"""
+if new_resume not in source:
+    if old_resume not in source:
+        raise SystemExit("p6 resume_proxy anchor not found")
+    source = source.replace(old_resume, new_resume, 1)
+
+old_proxy_head = """        # 暂停中的渲染器，拒绝代理请求（防止音箱重连拉取音频）
+        if udn and udn in self._paused_proxy_udns:
+            log.info(f"[{udn}] 暂停中，拒绝代理请求")
+            return web.Response(status=403, text="Paused")
+
+        buf = self._media_buffers.get(buffer_id)
+"""
+new_proxy_head = """        # 暂停中的渲染器，拒绝代理请求（防止音箱重连拉取音频）
+        if udn and udn in self._paused_proxy_udns:
+            log.info(f"[{udn}] 暂停中，拒绝代理请求")
+            return web.Response(status=403, text="Paused")
+
+        # 未知时长直播流已完整送达后，同一音箱再次从头拉同一缓冲，
+        # 说明音箱播到 EOF 后准备自动重播；按自然播完收尾并拒绝。
+        if udn and self._stream_delivered.get(udn) == buffer_id:
+            renderer = self.renderers.get(udn)
+            range_header = request.headers.get("Range") or ""
+            if (
+                renderer is not None
+                and renderer._track_duration <= 0
+                and base_offset == 0
+                and (not range_header or range_header.startswith("bytes=0-"))
+            ):
+                self._stream_delivered.pop(udn, None)
+                log.info(f"[{renderer.friendly_name}] 直播流已送至结尾，阻止尾流重播")
+                asyncio.get_running_loop().create_task(
+                    renderer.next_track(automatic=True)
+                )
+                return web.Response(status=403, text="Stream Ended")
+
+        buf = self._media_buffers.get(buffer_id)
+"""
+if "直播流已送至结尾，阻止尾流重播" not in source:
+    if old_proxy_head not in source:
+        raise SystemExit("p6 media proxy head anchor not found")
+    source = source.replace(old_proxy_head, new_proxy_head, 1)
+
+old_sync = """        new_state = {
+            0: TRANSPORT_STATE_STOPPED,
+            1: TRANSPORT_STATE_PLAYING,
+            2: TRANSPORT_STATE_PAUSED,
+        }.get(speaker_status, TRANSPORT_STATE_STOPPED)
+
+        if renderer.transport_state == new_state:
+            return
+"""
+new_sync = """        new_state = {
+            0: TRANSPORT_STATE_STOPPED,
+            1: TRANSPORT_STATE_PLAYING,
+            2: TRANSPORT_STATE_PAUSED,
+        }.get(speaker_status, TRANSPORT_STATE_STOPPED)
+
+        if renderer.transport_state == new_state:
+            return
+
+        # 控制端已明确 Stop：保持 STOPPED，不让云端巡检把旧 PLAYING/PAUSED
+        # 同步回来（MiAir 的停止常以 pause 下发，云端会持续上报暂停）。
+        # 下一次 play() 会清除 _user_stopped，恢复常规同步。
+        if (
+            renderer._user_stopped
+            and renderer.transport_state == TRANSPORT_STATE_STOPPED
+            and new_state in (TRANSPORT_STATE_PLAYING, TRANSPORT_STATE_PAUSED)
+        ):
+            return
+
+        # 未知时长直播流已完整送达：音箱上报暂停/停止说明它已播到结尾，
+        # 转为自然播完并进入停止态，而不是按普通暂停保持。
+        current_buffer = self._url_to_buffer.get(renderer.current_uri)
+        if (
+            current_buffer
+            and self._stream_delivered.get(udn) == current_buffer
+            and new_state != TRANSPORT_STATE_PLAYING
+            and renderer.transport_state == TRANSPORT_STATE_PLAYING
+            and not renderer._user_stopped
+        ):
+            self._stream_delivered.pop(udn, None)
+            log.info(
+                f"[{renderer.friendly_name}] 直播流播放到结尾，"
+                f"按自然播完处理（云端状态 {new_state}）"
+            )
+            await renderer.next_track(automatic=True)
+            return
+"""
+if "直播流播放到结尾" not in source:
+    if old_sync not in source:
+        raise SystemExit("p6 sync_renderer_state anchor not found")
+    source = source.replace(old_sync, new_sync, 1)
+
+path.write_text(source, encoding="utf-8")

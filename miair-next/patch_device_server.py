@@ -4,7 +4,7 @@ from pathlib import Path
 path = Path("/app/backend/app/engine/dlna/device_server.py")
 source = path.read_text(encoding="utf-8")
 
-if "if buf.total_size <= 0 and not buf.download_complete:" not in source:
+if "if buf.total_size <= 0:\n            return 0.0" not in source:
     old = """        try:
             await asyncio.wait_for(buf._headers_event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
@@ -15,10 +15,11 @@ if "if buf.total_size <= 0 and not buf.download_complete:" not in source:
             await asyncio.wait_for(buf._headers_event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             pass
-        # 未知长度的流式音频（如 MA 群组流）没有可信总时长；
-        # 用已缓冲的局部数据让 PyAV 估算会把几秒误判成整首歌时长，
-        # 导致播放器在 10 秒左右主动“自然播完”。保持 0 表示未知。
-        if buf.total_size <= 0 and not buf.download_complete:
+        # 未知长度的流式音频（如 MA 群组流）没有可信总时长。
+        # 即使缓冲已下载完，Chunked/VBR MP3 也可能缺少可靠时长；PyAV 只用
+        # 截断前缀按首帧码率估算，会把 131 秒误判成 52 秒并在中途“自然播完”。
+        # 保持 0 表示未知，让音频按真实 EOF 自然结束。
+        if buf.total_size <= 0:
             return 0.0
         deadline = time.monotonic() + timeout
 """
